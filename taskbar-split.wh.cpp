@@ -348,8 +348,15 @@ XamlRoot TaskbarXamlRoot(HWND taskbarWindow) {
     return hostedElement ? hostedElement.XamlRoot() : nullptr;
 }
 
+FrameworkElement ResolveTaskbarFrame(FrameworkElement const& root) {
+    // On build 26300 the frame itself is the XamlRoot content.
+    return winrt::get_class_name(root) == L"Taskbar.TaskbarFrame"
+               ? root
+               : FindDirectChildByClass(root, L"Taskbar.TaskbarFrame");
+}
+
 FrameworkElement FindTaskbarRepeater(FrameworkElement const& root) {
-    auto frame = FindDirectChildByClass(root, L"Taskbar.TaskbarFrame");
+    auto frame = ResolveTaskbarFrame(root);
     auto grid = frame ? FindDirectChildByName(frame, L"RootGrid") : nullptr;
     return grid ? FindDirectChildByName(grid, L"TaskbarFrameRepeater")
                 : nullptr;
@@ -455,7 +462,7 @@ FrameworkElement FindWidgets(FrameworkElement const& node, int depth = 0) {
 
 void ReserveNativeWidgets(FrameworkElement const& content,
                           double& leftEdge, double& rightEdge) {
-    auto frame = FindDirectChildByClass(content, L"Taskbar.TaskbarFrame");
+    auto frame = ResolveTaskbarFrame(content);
     if (!frame) return;
     if (g_widgetsInvalidated.exchange(false) || g_widgetsFrame.get() != frame) {
         g_widgetsCache = nullptr;
@@ -809,6 +816,7 @@ bool BuildLayoutPlan() {
         LoadAppOrders();
         auto children = RepeaterElements(repeater);
         PruneVisualStates(children);
+        auto tray = FindDirectChildByClass(content, L"SystemTray.SystemTrayFrame");
         std::vector<ButtonInfo> buttons;
         std::vector<FrameworkElement> systemButtons;
         FrameworkElement overflow{nullptr};
@@ -816,6 +824,18 @@ bool BuildLayoutPlan() {
         for (auto const& child : children) {
             if (child.Visibility() != Visibility::Visible) {
                 continue;
+            }
+            // Build 26300 hosts the tray in a repeater slot, the same
+            // element class used for Search. Keep the tray in its native slot.
+            if (winrt::get_class_name(child) == L"Taskbar.TaskbarExtensionElement") {
+                auto slot = child.try_as<Controls::ContentControl>();
+                auto hosted = slot ? slot.Content().try_as<FrameworkElement>()
+                                   : nullptr;
+                if (hosted && winrt::get_class_name(hosted) ==
+                                  L"SystemTray.SystemTrayFrame") {
+                    if (!tray) tray = hosted;
+                    continue;
+                }
             }
             if (IsTaskButton(child) && ElementWidth(child) > 0) {
                 buttons.push_back({child, ElementWidth(child),
@@ -862,8 +882,6 @@ bool BuildLayoutPlan() {
             }
         }
 
-        auto tray = FindDirectChildByClass(content,
-                                            L"SystemTray.SystemTrayFrame");
         double rightEdge = tray ? ElementX(tray, content)
                                 : static_cast<double>(content.ActualWidth());
         if (!g_settings.systemButtonsLeft.load()) {
